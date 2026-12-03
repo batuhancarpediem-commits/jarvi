@@ -1,0 +1,84 @@
+name: Build Android APK
+
+# OpenJarvis'in resmi kaynak kodunu (open-jarvis/openjarvis) çeker,
+# arayüzünü Capacitor ile Android uygulamasına sarar ve APK üretir.
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'OpenJarvis sunucu adresi (örn. http://192.168.1.20:8000). Boş bırakırsan uygulama içinde Ayarlar > API URL alanından girersin.'
+        required: false
+        default: ''
+      ref:
+        description: 'Derlenecek dal veya etiket'
+        required: false
+        default: 'main'
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: OpenJarvis kaynak kodunu indir
+        uses: actions/checkout@v4
+        with:
+          repository: open-jarvis/openjarvis
+          ref: ${{ inputs.ref }}
+          path: upstream
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Arayüz bağımlılıklarını kur
+        working-directory: upstream/frontend
+        run: |
+          npm install --global npm@11.19.0
+          npm ci
+          npm install --no-save @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Arayüzü derle
+        working-directory: upstream/frontend
+        env:
+          VITE_API_URL: ${{ inputs.server_url }}
+        run: npm run build:tauri
+
+      - name: Capacitor ayarı
+        working-directory: upstream/frontend
+        run: |
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.openjarvis.mobile",
+            "appName": "OpenJarvis",
+            "webDir": "dist",
+            "server": { "androidScheme": "http", "cleartext": true }
+          }
+          JSON
+
+      - name: Android projesini oluştur
+        working-directory: upstream/frontend
+        run: |
+          npx cap add android
+          npx cap sync android
+          # Yerel ağdaki http:// sunucuya bağlanabilmek için
+          sed -i 's|<application|<application android:usesCleartextTraffic="true"|' android/app/src/main/AndroidManifest.xml
+
+      - name: APK derle
+        working-directory: upstream/frontend/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: APK'yı yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenJarvis-APK
+          path: upstream/frontend/android/app/build/outputs/apk/debug/app-debug.apk
